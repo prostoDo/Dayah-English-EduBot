@@ -57,24 +57,19 @@ export function registerAdminHandlers(bot: Bot<BotContext>, db: AppDatabase, con
       adminFlows.set(ctx.from.id, { type: "add_channel" });
       await ctx.reply(
         [
-          "Отправьте канал одним из форматов:",
+          "Отправьте канал тремя строками:",
           "",
-          "Публичный канал:",
           "1. название для пользователя",
-          "2. ссылка для подписки",
-          "",
-          "Приватный канал:",
-          "1. название для пользователя",
-          "2. numeric chat_id канала",
+          "2. chat_id канала (@username или -1001234567890)",
           "3. ссылка для подписки",
           "",
-          "Примеры:",
+          "Пример:",
           "Мой канал",
+          "@my_channel",
           "https://t.me/my_channel",
           "",
-          "Приватный канал",
-          "-1001234567890",
-          "https://t.me/+2I_5pSIdr2cyYmUy",
+          "ID можно указать как @username или числом.",
+          "Ссылка может быть обычной или invite-ссылкой t.me.",
         ].join("\n"),
         { reply_markup: cancelKeyboard() },
       );
@@ -248,32 +243,25 @@ async function handleAddChannel(ctx: BotContext, db: AppDatabase): Promise<void>
     return;
   }
 
-  if (lines.length !== 2 && lines.length !== 3) {
+  if (lines.length !== 3) {
     await ctx.reply(getAddChannelFormatError());
     return;
   }
 
-  const inviteLink = lines.at(-1);
-
-  if (!inviteLink) {
-    await ctx.reply(getAddChannelFormatError());
-    return;
-  }
+  const [title, chatId, inviteLink] = lines;
 
   if (!isValidUrl(inviteLink)) {
     await ctx.reply("Ссылка для подписки должна начинаться с http:// или https://.");
     return;
   }
 
-  const channelInput = parseChannelInput(lines);
-
-  if (!channelInput) {
+  if (!isTelegramInviteLink(inviteLink) || !isValidChatId(chatId)) {
     await ctx.reply(getAddChannelFormatError());
     return;
   }
 
   try {
-    const channel = db.addChannel(channelInput.chatId, channelInput.title, channelInput.inviteLink);
+    const channel = db.addChannel(chatId, title, inviteLink);
     adminFlows.delete(userId);
     await ctx.reply(`Канал добавлен:\n${formatChannelDetails(channel)}`, {
       reply_markup: adminKeyboard(),
@@ -371,100 +359,33 @@ function stripLeadingListMarker(value: string): string {
   return value.replace(/^\d+[.)]\s*/, "").trim();
 }
 
-interface ChannelInput {
-  title: string;
-  chatId: string;
-  inviteLink: string;
-}
-
-type TelegramInviteLink =
-  | { type: "public"; chatId: string }
-  | { type: "private" };
-
-function parseChannelInput(lines: string[]): ChannelInput | null {
-  if (lines.length === 2) {
-    const [title, inviteLink] = lines;
-    const telegramLink = parseTelegramInviteLink(inviteLink);
-
-    if (!title || !telegramLink || telegramLink.type !== "public") {
-      return null;
-    }
-
-    return {
-      title,
-      chatId: telegramLink.chatId,
-      inviteLink,
-    };
-  }
-
-  if (lines.length === 3) {
-    const [title, chatId, inviteLink] = lines;
-    const telegramLink = parseTelegramInviteLink(inviteLink);
-
-    if (!title || !isNumericChatId(chatId) || !telegramLink || telegramLink.type !== "private") {
-      return null;
-    }
-
-    return {
-      title,
-      chatId,
-      inviteLink,
-    };
-  }
-
-  return null;
-}
-
-function parseTelegramInviteLink(inviteLink: string): TelegramInviteLink | null {
+function isTelegramInviteLink(inviteLink: string): boolean {
   try {
     const url = new URL(inviteLink);
     const hostname = url.hostname.toLowerCase();
 
     if (hostname !== "t.me" && hostname !== "telegram.me") {
-      return null;
+      return false;
     }
 
-    const username = url.pathname.replace(/^\/+/, "").split("/")[0];
-
-    if (!username) {
-      return null;
-    }
-
-    if (username.startsWith("+")) {
-      return username.length > 1 ? { type: "private" } : null;
-    }
-
-    if (username.toLowerCase() === "joinchat") {
-      const inviteHash = url.pathname.replace(/^\/+/, "").split("/")[1];
-      return inviteHash ? { type: "private" } : null;
-    }
-
-    return {
-      type: "public",
-      chatId: `@${username}`,
-    };
+    return Boolean(url.pathname.replace(/^\/+/, "").split("/")[0]);
   } catch {
-    return null;
+    return false;
   }
 }
 
-function isNumericChatId(value: string): boolean {
-  return /^-?\d+$/.test(value);
+function isValidChatId(value: string): boolean {
+  return /^@[A-Za-z0-9_]{5,}$/.test(value) || /^-?\d+$/.test(value);
 }
 
 function getAddChannelFormatError(): string {
   return [
-    "Канал нужно отправить одним из форматов:",
+    "Канал нужно отправить тремя строками:",
     "",
-    "Публичный канал:",
     "Название канала",
-    "https://t.me/channel_username",
+    "@channel_username или -1001234567890",
+    "https://t.me/channel_username или https://t.me/+invite_hash",
     "",
-    "Приватный канал:",
-    "Название канала",
-    "-1001234567890",
-    "https://t.me/+2I_5pSIdr2cyYmUy",
-    "",
-    "Для приватного канала обязательно укажите numeric chat_id отдельной строкой.",
+    "chat_id должен начинаться с @ или быть числом.",
   ].join("\n");
 }
