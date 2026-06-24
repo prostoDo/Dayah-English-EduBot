@@ -8,10 +8,12 @@ const START_BUTTON = "Старт";
 
 export function registerUserHandlers(bot: Bot<BotContext>, db: AppDatabase): void {
   bot.command("start", async (ctx) => {
+    recordStartEvent(ctx, db, "command");
     await showWelcomeAndChannels(ctx, db);
   });
 
   bot.hears(START_BUTTON, async (ctx) => {
+    recordStartEvent(ctx, db, "button");
     await removeStartKeyboard(ctx);
     await showWelcomeAndChannels(ctx, db);
   });
@@ -20,6 +22,20 @@ export function registerUserHandlers(bot: Bot<BotContext>, db: AppDatabase): voi
     await ctx.answerCallbackQuery();
     await handleSubscriptionGate(ctx, bot, db);
   });
+}
+
+function recordStartEvent(ctx: BotContext, db: AppDatabase, source: "command" | "button"): void {
+  const userId = ctx.from?.id;
+
+  if (!userId) {
+    return;
+  }
+
+  try {
+    db.recordStartEvent(userId, source);
+  } catch (error) {
+    console.error(`Failed to record start analytics: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function showWelcomeAndChannels(
