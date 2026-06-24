@@ -1,8 +1,9 @@
 import { InlineKeyboard, type Bot } from "grammy";
-import type { AppConfig, AdminFlow, BotContext, Channel } from "./types.js";
+import type { AppConfig, AdminFlow, BotContext, Channel, StartAnalyticsPeriod } from "./types.js";
 import type { AppDatabase } from "./database.js";
 
 const adminFlows = new Map<number, AdminFlow>();
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 export function registerAdminHandlers(bot: Bot<BotContext>, db: AppDatabase, config: AppConfig): void {
   bot.command("admin", async (ctx) => {
@@ -109,6 +110,32 @@ export function registerAdminHandlers(bot: Bot<BotContext>, db: AppDatabase, con
       return;
     }
 
+    if (data === "admin:start_analytics") {
+      adminFlows.delete(ctx.from.id);
+      await ctx.reply("Выберите период для аналитики стартов:", { reply_markup: startAnalyticsKeyboard() });
+      return;
+    }
+
+    if (data === "admin:start_analytics:custom") {
+      adminFlows.set(ctx.from.id, { type: "start_analytics_custom_period" });
+      await ctx.reply(getCustomStartAnalyticsPrompt(), { reply_markup: cancelKeyboard() });
+      return;
+    }
+
+    if (data.startsWith("admin:start_analytics:")) {
+      const preset = getStartAnalyticsPreset(data);
+
+      if (!preset) {
+        await ctx.reply("Некорректный период аналитики.");
+        return;
+      }
+
+      await ctx.reply(formatStartAnalyticsReport(preset.label, db.getStartAnalytics(preset.period)), {
+        reply_markup: startAnalyticsKeyboard(),
+      });
+      return;
+    }
+
     if (data === "admin:delete_menu") {
       await ctx.reply("Выберите канал для удаления:", { reply_markup: deleteChannelKeyboard(db.getChannels()) });
       return;
@@ -153,6 +180,11 @@ export function registerAdminHandlers(bot: Bot<BotContext>, db: AppDatabase, con
 
     if (flow.type === "set_file_link") {
       await handleSetFileLink(ctx, db);
+      return;
+    }
+
+    if (flow.type === "start_analytics_custom_period") {
+      await handleCustomStartAnalyticsPeriod(ctx, db);
       return;
     }
 
@@ -294,6 +326,29 @@ async function handleSetFileLink(ctx: BotContext, db: AppDatabase): Promise<void
   });
 }
 
+async function handleCustomStartAnalyticsPeriod(ctx: BotContext, db: AppDatabase): Promise<void> {
+  const userId = ctx.from?.id;
+  const text = ctx.message?.text?.trim() ?? "";
+
+  if (!userId) {
+    return;
+  }
+
+  const parsedPeriod = parseCustomStartAnalyticsPeriod(text);
+
+  if (!parsedPeriod) {
+    await ctx.reply(getCustomStartAnalyticsFormatError(), {
+      reply_markup: cancelKeyboard(),
+    });
+    return;
+  }
+
+  adminFlows.delete(userId);
+  await ctx.reply(formatStartAnalyticsReport(parsedPeriod.label, db.getStartAnalytics(parsedPeriod.period)), {
+    reply_markup: startAnalyticsKeyboard(),
+  });
+}
+
 function adminKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
     .text("Добавить канал", "admin:add_channel")
@@ -306,6 +361,8 @@ function adminKeyboard(): InlineKeyboard {
     .row()
     .text("Текущая ссылка", "admin:current_link")
     .row()
+    .text("Аналитика стартов", "admin:start_analytics")
+    .row()
     .text("Добавить/изменить картинку", "admin:set_welcome_image")
     .row()
     .text("Удалить картинку", "admin:remove_welcome_image");
@@ -313,6 +370,17 @@ function adminKeyboard(): InlineKeyboard {
 
 function cancelKeyboard(): InlineKeyboard {
   return new InlineKeyboard().text("Отмена", "admin:cancel");
+}
+
+function startAnalyticsKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("24 часа", "admin:start_analytics:24h")
+    .text("7 дней", "admin:start_analytics:7d")
+    .row()
+    .text("30 дней", "admin:start_analytics:30d")
+    .text("Всё время", "admin:start_analytics:all")
+    .row()
+    .text("Свой период", "admin:start_analytics:custom");
 }
 
 function deleteChannelKeyboard(channels: Channel[]): InlineKeyboard {
@@ -344,6 +412,104 @@ function formatChannel(channel: Channel, index: number): string {
 
 function formatChannelDetails(channel: Channel): string {
   return [channel.title, `Link: ${channel.inviteLink}`].join("\n");
+}
+
+function getStartAnalyticsPreset(data: string): { label: string; period: StartAnalyticsPeriod } | null {
+  const now = new Date();
+
+  if (data === "admin:start_analytics:24h") {
+    return {
+      label: "последние 24 часа",
+      period: { from: new Date(now.getTime() - DAY_IN_MS), to: now },
+    };
+  }
+
+  if (data === "admin:start_analytics:7d") {
+    return {
+      label: "последние 7 дней",
+      period: { from: new Date(now.getTime() - 7 * DAY_IN_MS), to: now },
+    };
+  }
+
+  if (data === "admin:start_analytics:30d") {
+    return {
+      label: "последние 30 дней",
+      period: { from: new Date(now.getTime() - 30 * DAY_IN_MS), to: now },
+    };
+  }
+
+  if (data === "admin:start_analytics:all") {
+    return {
+      label: "всё время",
+      period: {},
+    };
+  }
+
+  return null;
+}
+
+function formatStartAnalyticsReport(label: string, analytics: { uniqueUsers: number; totalStarts: number }): string {
+  return [
+    "Аналитика стартов",
+    `Период: ${label}`,
+    "",
+    `Людей: ${analytics.uniqueUsers}`,
+    `Нажатий: ${analytics.totalStarts}`,
+  ].join("\n");
+}
+
+function parseCustomStartAnalyticsPeriod(value: string): { label: string; period: StartAnalyticsPeriod } | null {
+  const match = value.match(/^\s*(\d{2})\.(\d{2})\.(\d{4})\s*-\s*(\d{2})\.(\d{2})\.(\d{4})\s*$/);
+
+  if (!match) {
+    return null;
+  }
+
+  const [, startDay, startMonth, startYear, endDay, endMonth, endYear] = match;
+  const from = buildLocalDate(Number(startYear), Number(startMonth), Number(startDay), false);
+  const to = buildLocalDate(Number(endYear), Number(endMonth), Number(endDay), true);
+
+  if (!from || !to || from.getTime() > to.getTime()) {
+    return null;
+  }
+
+  return {
+    label: `${startDay}.${startMonth}.${startYear}-${endDay}.${endMonth}.${endYear}`,
+    period: { from, to },
+  };
+}
+
+function buildLocalDate(year: number, month: number, day: number, isEndOfDay: boolean): Date | null {
+  const date = isEndOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999)
+    : new Date(year, month - 1, day, 0, 0, 0, 0);
+
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+
+  return date;
+}
+
+function getCustomStartAnalyticsPrompt(): string {
+  return [
+    "Отправьте период одной строкой в формате:",
+    "",
+    "01.06.2026-10.06.2026",
+    "",
+    "Будут учтены обе даты включительно.",
+  ].join("\n");
+}
+
+function getCustomStartAnalyticsFormatError(): string {
+  return [
+    "Не получилось разобрать период.",
+    "",
+    "Отправьте две даты в формате:",
+    "01.06.2026-10.06.2026",
+    "",
+    "Дата начала должна быть не позже даты конца.",
+  ].join("\n");
 }
 
 function isValidUrl(value: string): boolean {

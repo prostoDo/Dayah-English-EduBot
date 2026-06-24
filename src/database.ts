@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import type { Channel } from "./types.js";
+import type { Channel, StartAnalytics, StartAnalyticsPeriod, StartEventSource } from "./types.js";
 
 const FILE_LINK_KEY = "file_link";
 const WELCOME_IMAGE_KEY = "welcome_image_file_id";
@@ -79,6 +79,41 @@ export class AppDatabase {
       .run(userId);
   }
 
+  recordStartEvent(userId: number, source: StartEventSource): void {
+    this.db
+      .prepare("INSERT INTO start_events (user_id, source, created_at) VALUES (?, ?, ?)")
+      .run(userId, source, new Date().toISOString());
+  }
+
+  getStartAnalytics(period: StartAnalyticsPeriod = {}): StartAnalytics {
+    const conditions: string[] = [];
+    const params: string[] = [];
+
+    if (period.from) {
+      conditions.push("created_at >= ?");
+      params.push(period.from.toISOString());
+    }
+
+    if (period.to) {
+      conditions.push("created_at <= ?");
+      params.push(period.to.toISOString());
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as totalStarts, COUNT(DISTINCT user_id) as uniqueUsers
+         FROM start_events
+         ${whereClause}`,
+      )
+      .get(...params) as StartAnalytics;
+
+    return {
+      uniqueUsers: row.uniqueUsers,
+      totalStarts: row.totalStarts,
+    };
+  }
+
   private getChannelById(id: number): Channel {
     const channel = this.db
       .prepare(
@@ -114,6 +149,16 @@ export class AppDatabase {
         user_id INTEGER PRIMARY KEY,
         verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS start_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('command', 'button')),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_start_events_created_at ON start_events(created_at);
+      CREATE INDEX IF NOT EXISTS idx_start_events_user_id ON start_events(user_id);
     `);
   }
 

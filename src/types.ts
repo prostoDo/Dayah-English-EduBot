@@ -21,10 +21,23 @@ export interface Setting {
   value: string;
 }
 
+export type StartEventSource = "command" | "button";
+
+export interface StartAnalyticsPeriod {
+  from?: Date;
+  to?: Date;
+}
+
+export interface StartAnalytics {
+  uniqueUsers: number;
+  totalStarts: number;
+}
+
 export type AdminFlow =
   | { type: "add_channel" }
   | { type: "set_file_link" }
-  | { type: "set_welcome_image" };
+  | { type: "set_welcome_image" }
+  | { type: "start_analytics_custom_period" };
 
 export type SubscriptionFailureReason =
   | "member_list_inaccessible"
